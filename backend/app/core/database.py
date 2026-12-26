@@ -1,15 +1,13 @@
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
-from app.core.config import settings
+from app.core.config import normalize_database_url, settings
 
 
 class Base(DeclarativeBase):
     pass
 
 
-database_url = settings.database_url
-if database_url.startswith("postgres://"):
-    database_url = database_url.replace("postgres://", "postgresql://", 1)
+database_url = normalize_database_url(settings.database_url)
 connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
 engine_kwargs = {"connect_args": connect_args}
 if database_url.startswith("postgresql"):

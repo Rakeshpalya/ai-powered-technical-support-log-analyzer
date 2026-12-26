@@ -15,7 +15,7 @@ services:
       - "8000:8000"
     environment:
       DATABASE_URL: postgresql://support:support@db:5432/support_analyzer
-      SECRET_KEY: replace-with-a-random-secret-at-least-32-characters
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in the root .env file}
       ENVIRONMENT: production
       FRONTEND_URL: http://localhost
     volumes:

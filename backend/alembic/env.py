@@ -1,13 +1,11 @@
 from alembic import context
 from sqlalchemy import engine_from_config, pool
-from app.core.config import settings
+from app.core.config import normalize_database_url, settings
 from app.core.database import Base
 from app import models
 
 config = context.config
-database_url = settings.database_url
-if database_url.startswith("postgres://"):
-    database_url = database_url.replace("postgres://", "postgresql://", 1)
+database_url = normalize_database_url(settings.database_url)
 config.set_main_option("sqlalchemy.url", database_url)
 target_metadata = Base.metadata
 

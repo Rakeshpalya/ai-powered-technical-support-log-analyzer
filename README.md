@@ -58,7 +58,7 @@ cd backend
 python -m venv venv
 .\venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-copy ..\.env.example ..\.env
+Copy-Item ..\.env.example .env
 python -m alembic upgrade head
 python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
@@ -100,7 +100,7 @@ Backend:
 ```text
 DATABASE_URL=sqlite:///./app.db
 DATA_DIR=./data
-SECRET_KEY=replace-with-a-long-random-secret
+SECRET_KEY=
 GEMINI_API_KEY=
 GEMINI_MODEL=gemini-2.5-flash
 LLM_PROVIDER=gemini
@@ -124,6 +124,9 @@ python -m alembic revision --autogenerate -m "describe change"
 ```
 
 For production Neon PostgreSQL, set `DATABASE_URL` to its PostgreSQL connection URL and run migrations before the backend starts.
+Render is pinned to Python 3.11 by `backend/.python-version`. FAISS 1.11.0 has a compatible CPython 3.11 manylinux wheel; it does not provide the required wheel for Render's newer Python 3.14 default. The other pinned dependencies and their Linux wheels were resolver-checked for CPython 3.11. No apt/system packages are needed for the selected binary wheels.
+
+The backend normalizes Neon `postgres://` and `postgresql://` URLs to SQLAlchemy's installed `psycopg` v3 driver. Render environment variables take precedence over local `.env` values. Production startup requires a configured `SECRET_KEY` and PostgreSQL `DATABASE_URL`; an empty development key is generated randomly per process. Set `FRONTEND_URL` to the exact deployed Vercel origin; localhost CORS origins are only added outside production.
 
 ## Testing
 
@@ -153,6 +156,7 @@ Use `render.yaml` or manually configure:
 - Build: `pip install -r requirements.txt`
 - Start: `alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT`
 - Set `DATABASE_URL`, `SECRET_KEY`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `LLM_PROVIDER`, `FRONTEND_URL`, `ENVIRONMENT` and `DATA_DIR`
+- Python: selected from `backend/.python-version` because the Render service root is `backend`
 
 Uploaded files and FAISS metadata require a persistent disk or external object/vector storage. The included data directory is only durable when backed by a Render persistent disk.
 
