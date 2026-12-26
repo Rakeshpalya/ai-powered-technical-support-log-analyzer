@@ -1,0 +1,10 @@
+2026-12-20 10:30:00 INFO Application started
+2026-12-20 10:31:10 WARNING Database response slow
+2026-12-20 10:32:15 ERROR Database connection timeout
+2026-12-20 10:32:45 ERROR Database connection timeout
+2026-12-20 10:33:20 CRITICAL Service unavailable
+2026-12-20 10:34:05 ERROR HTTP 500 internal server error
+2026-12-20 10:34:20 ERROR Authentication failed for user
+2026-12-20 10:35:00 WARNING Memory usage above threshold
+2026-12-20 10:35:30 ERROR Missing environment configuration DATABASE_URL
+2026-12-20 10:36:10 CRITICAL Application exception in payment worker

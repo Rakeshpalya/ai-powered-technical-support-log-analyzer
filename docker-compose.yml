@@ -1,0 +1,33 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: support_analyzer
+      POSTGRES_USER: support
+      POSTGRES_PASSWORD: support
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+  backend:
+    build: ./backend
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://support:support@db:5432/support_analyzer
+      SECRET_KEY: replace-with-a-random-secret-at-least-32-characters
+      ENVIRONMENT: production
+      FRONTEND_URL: http://localhost
+    volumes:
+      - ./backend/uploads:/app/uploads
+      - ./backend/knowledge:/app/knowledge
+    depends_on:
+      - db
+  frontend:
+    build: ./frontend
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+volumes:
+  postgres_data:

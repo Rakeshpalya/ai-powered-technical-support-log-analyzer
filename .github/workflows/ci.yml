@@ -1,0 +1,23 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install backend
+        run: pip install -r backend/requirements.txt
+      - name: Run backend tests
+        run: cd backend && pytest -q
+      - name: Install frontend
+        run: cd frontend && npm install
+      - name: Run frontend tests
+        run: cd frontend && npm test
+      - name: Build frontend
+        run: cd frontend && npm run build
