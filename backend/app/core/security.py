@@ -10,7 +10,7 @@ from app.core.database import get_db
 from app.models import User
 
 
-bearer = HTTPBearer()
+bearer = HTTPBearer(auto_error=False)
 
 
 def hash_password(password: str) -> str:
@@ -34,9 +34,12 @@ def create_access_token(user_id: int) -> str:
 
 
 def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(bearer),
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
     db: Session = Depends(get_db),
 ) -> User:
+    if credentials is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required",
+                            headers={"WWW-Authenticate": "Bearer"})
     try:
         payload = jwt.decode(credentials.credentials, settings.secret_key, algorithms=["HS256"])
         user_id = int(payload["sub"])

@@ -535,9 +535,18 @@ def incident_payload(row: Incident):
 @app.get("/api/v1/dashboard")
 def dashboard(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     log_files = db.query(func.count(LogFile.id)).filter(LogFile.user_id == user.id).scalar() or 0
+    entry_counts = dict(
+        db.query(LogEntry.level, func.count(LogEntry.id))
+        .join(LogFile, LogEntry.log_file_id == LogFile.id)
+        .filter(LogFile.user_id == user.id)
+        .group_by(LogEntry.level)
+        .all()
+    )
+    total_log_entries = sum(entry_counts.values())
     analyses = db.query(AnalysisResult).filter(AnalysisResult.user_id == user.id).all()
-    error_count = sum((row.statistics or {}).get("error_count", 0) for row in analyses)
-    critical_count = sum((row.statistics or {}).get("critical_count", 0) for row in analyses)
+    error_count = entry_counts.get("ERROR", 0)
+    warning_count = entry_counts.get("WARNING", 0)
+    critical_count = entry_counts.get("CRITICAL", 0)
     incidents = db.query(Incident).filter(Incident.user_id == user.id).all()
     endpoint_ids = [row.id for row in db.query(APIEndpoint).filter(APIEndpoint.user_id == user.id).all()]
     checks = db.query(APIHealthCheck).filter(APIHealthCheck.endpoint_id.in_(endpoint_ids)).order_by(APIHealthCheck.checked_at.desc()).all() if endpoint_ids else []
@@ -557,7 +566,8 @@ def dashboard(db: Session = Depends(get_db), user: User = Depends(get_current_us
             trends[bucket] = trends.get(bucket, 0) + item["count"]
     recent = [{"id": row.id, "summary": row.summary, "created_at": row.created_at.isoformat()}
               for row in sorted(analyses, key=lambda item: item.created_at, reverse=True)[:5]]
-    return {"total_log_files": log_files, "total_errors": error_count,
+    return {"total_log_files": log_files, "total_log_entries": total_log_entries,
+            "total_errors": error_count, "total_warnings": warning_count,
             "critical_incidents": sum(1 for row in incidents if row.severity == "Critical"),
             "resolved_incidents": sum(1 for row in incidents if row.status in ("Resolved", "Closed")),
             "api_availability": availability, "critical_log_entries": critical_count,
