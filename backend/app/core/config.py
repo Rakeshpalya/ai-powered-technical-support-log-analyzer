@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     groq_api_key: str = ""
     llm_provider: str = "gemini"
+    groq_model: str = "openai/gpt-oss-120b"
     gemini_model: str = "gemini-3.5-flash-lite"
     frontend_url: str = "http://localhost:5173"
     environment: str = "development"

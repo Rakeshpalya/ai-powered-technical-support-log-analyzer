@@ -25,7 +25,7 @@ from app.models import (
     APIEndpoint, APIHealthCheck, AnalysisResult, Incident, InvestigationHistory,
     KnowledgeDocument, LogEntry, LogFile, User,
 )
-from app.services.ai_service import generate_structured_analysis
+from app.services.ai_service import generate_structured_analysis, redact_sensitive_data
 from app.services.log_parser import classify_entries, parse_log_text
 from app.services.rag_service import add_document, delete_document, extract_text, search
 
@@ -160,8 +160,10 @@ async def upload_log(file: UploadFile = File(...), db: Session = Depends(get_db)
         entries.append(record)
     db.commit()
     db.refresh(log_file)
-    return {"id": log_file.id, "filename": log_file.filename, "entries": len(entries),
-            "statistics": classify_entries(entries), "created_at": log_file.created_at.isoformat()}
+    return redact_sensitive_data({
+        "id": log_file.id, "filename": log_file.filename, "entries": len(entries),
+        "statistics": classify_entries(entries), "created_at": log_file.created_at.isoformat(),
+    })
 
 
 @app.get("/api/v1/logs")
@@ -181,11 +183,13 @@ def get_log(log_id: int, db: Session = Depends(get_db), user: User = Depends(get
     row = db.query(LogFile).filter(LogFile.id == log_id, LogFile.user_id == user.id).first()
     if not row:
         raise HTTPException(404, "Log file not found")
-    return {"id": row.id, "filename": row.filename, "created_at": row.created_at.isoformat(),
-            "entries": [{"id": entry.id, "timestamp": entry.timestamp, "level": entry.level,
-                         "service": entry.service, "message": entry.message,
-                         "line_number": entry.line_number, "original": entry.original}
-                        for entry in row.entries]}
+    return redact_sensitive_data({
+        "id": row.id, "filename": row.filename, "created_at": row.created_at.isoformat(),
+        "entries": [{"id": entry.id, "timestamp": entry.timestamp, "level": entry.level,
+                     "service": entry.service, "message": entry.message,
+                     "line_number": entry.line_number, "original": entry.original}
+                    for entry in row.entries],
+    })
 
 
 @app.delete("/api/v1/logs/{log_id}")
@@ -228,9 +232,12 @@ async def run_analysis(request: AnalysisRequest, db: Session = Depends(get_db),
     db.add(analysis)
     db.commit()
     db.refresh(analysis)
-    return {"id": analysis.id, "log_file_id": log_file.id, "summary": analysis.summary,
-            "statistics": statistics, "detected_errors": analysis.detected_errors,
-            "ai_analysis": ai, "retrieved_context": context, "created_at": analysis.created_at.isoformat()}
+    return redact_sensitive_data({
+        "id": analysis.id, "log_file_id": log_file.id, "summary": analysis.summary,
+        "statistics": statistics, "detected_errors": analysis.detected_errors,
+        "ai_analysis": ai, "retrieved_context": context,
+        "created_at": analysis.created_at.isoformat(),
+    })
 
 
 @app.get("/api/v1/analysis")
@@ -239,9 +246,11 @@ def list_analyses(db: Session = Depends(get_db), user: User = Depends(get_curren
     query = db.query(AnalysisResult).filter(AnalysisResult.user_id == user.id).order_by(AnalysisResult.created_at.desc())
     total = query.count()
     rows = query.offset((page - 1) * page_size).limit(page_size).all()
-    return {"items": [{"id": r.id, "log_file_id": r.log_file_id, "summary": r.summary,
-                       "statistics": r.statistics, "created_at": r.created_at.isoformat()} for r in rows],
-            "total": total, "page": page, "page_size": page_size}
+    return redact_sensitive_data({
+        "items": [{"id": r.id, "log_file_id": r.log_file_id, "summary": r.summary,
+                   "statistics": r.statistics, "created_at": r.created_at.isoformat()} for r in rows],
+        "total": total, "page": page, "page_size": page_size,
+    })
 
 
 @app.get("/api/v1/analysis/{analysis_id}")
@@ -250,9 +259,11 @@ def get_analysis(analysis_id: int, db: Session = Depends(get_db), user: User = D
                                           AnalysisResult.user_id == user.id).first()
     if not row:
         raise HTTPException(404, "Analysis not found")
-    return {"id": row.id, "log_file_id": row.log_file_id, "summary": row.summary,
-            "statistics": row.statistics, "detected_errors": row.detected_errors,
-            "ai_analysis": row.ai_analysis, "created_at": row.created_at.isoformat()}
+    return redact_sensitive_data({
+        "id": row.id, "log_file_id": row.log_file_id, "summary": row.summary,
+        "statistics": row.statistics, "detected_errors": row.detected_errors,
+        "ai_analysis": row.ai_analysis, "created_at": row.created_at.isoformat(),
+    })
 
 
 @app.post("/api/v1/knowledge/upload")
@@ -356,8 +367,11 @@ async def assistant_chat(request: AssistantRequest, db: Session = Depends(get_db
     record = InvestigationHistory(user_id=user.id, question=request.question, answer=answer)
     db.add(record)
     db.commit()
-    return {"answer": answer, "references": retrieved,
-            "safe_validation": answer.get("validation_steps", [])}
+    return redact_sensitive_data({
+        "answer": answer,
+        "references": retrieved,
+        "safe_validation": answer.get("validation_steps", []),
+    })
 
 
 @app.post("/api/v1/assistant/investigate")
@@ -566,26 +580,30 @@ def dashboard(db: Session = Depends(get_db), user: User = Depends(get_current_us
             trends[bucket] = trends.get(bucket, 0) + item["count"]
     recent = [{"id": row.id, "summary": row.summary, "created_at": row.created_at.isoformat()}
               for row in sorted(analyses, key=lambda item: item.created_at, reverse=True)[:5]]
-    return {"total_log_files": log_files, "total_log_entries": total_log_entries,
-            "total_errors": error_count, "total_warnings": warning_count,
-            "critical_incidents": sum(1 for row in incidents if row.severity == "Critical"),
-            "resolved_incidents": sum(1 for row in incidents if row.status in ("Resolved", "Closed")),
-            "api_availability": availability, "critical_log_entries": critical_count,
-            "recent_investigations": recent, "error_distribution": distribution,
-            "incident_severity": severity,
-            "error_trends": [{"bucket": bucket, "count": count} for bucket, count in sorted(trends.items())]}
+    return redact_sensitive_data({
+        "total_log_files": log_files, "total_log_entries": total_log_entries,
+        "total_errors": error_count, "total_warnings": warning_count,
+        "critical_incidents": sum(1 for row in incidents if row.severity == "Critical"),
+        "resolved_incidents": sum(1 for row in incidents if row.status in ("Resolved", "Closed")),
+        "api_availability": availability, "critical_log_entries": critical_count,
+        "recent_investigations": recent, "error_distribution": distribution,
+        "incident_severity": severity,
+        "error_trends": [{"bucket": bucket, "count": count} for bucket, count in sorted(trends.items())],
+    })
 
 
 def analysis_report_data(analysis: AnalysisResult):
     ai = analysis.ai_analysis or {}
-    return {"id": analysis.id, "summary": analysis.summary, "statistics": analysis.statistics,
-            "detected_errors": analysis.detected_errors, "problem_summary": ai.get("problem_summary"),
-            "category": ai.get("category"), "observed_evidence": ai.get("observed_evidence", []),
-            "potential_root_causes": ai.get("potential_root_causes", []),
-            "confidence": ai.get("confidence"), "recommendations": ai.get("recommendations", []),
-            "validation_steps": ai.get("validation_steps", []),
-            "relevant_log_references": ai.get("relevant_log_references", []),
-            "created_at": analysis.created_at.isoformat()}
+    return redact_sensitive_data({
+        "id": analysis.id, "summary": analysis.summary, "statistics": analysis.statistics,
+        "detected_errors": analysis.detected_errors, "problem_summary": ai.get("problem_summary"),
+        "category": ai.get("category"), "observed_evidence": ai.get("observed_evidence", []),
+        "potential_root_causes": ai.get("potential_root_causes", []),
+        "confidence": ai.get("confidence"), "recommendations": ai.get("recommendations", []),
+        "validation_steps": ai.get("validation_steps", []),
+        "relevant_log_references": ai.get("relevant_log_references", []),
+        "created_at": analysis.created_at.isoformat(),
+    })
 
 
 def require_analysis(analysis_id: int, db: Session, user: User) -> AnalysisResult:

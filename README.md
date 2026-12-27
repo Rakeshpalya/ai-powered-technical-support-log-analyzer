@@ -103,6 +103,8 @@ DATA_DIR=./data
 SECRET_KEY=
 GEMINI_API_KEY=
 GEMINI_MODEL=gemini-3.5-flash-lite
+GROQ_API_KEY=
+GROQ_MODEL=openai/gpt-oss-120b
 LLM_PROVIDER=gemini
 FRONTEND_URL=http://localhost:5173
 ENVIRONMENT=development
@@ -114,6 +116,11 @@ Frontend:
 ```text
 VITE_API_BASE_URL=http://localhost:8000
 ```
+
+AI provider order is automatic: Groq is tried first when `GROQ_API_KEY` is set,
+Gemini is tried next when `GEMINI_API_KEY` is set, and deterministic analysis
+is used if neither provider succeeds. `LLM_PROVIDER` is retained for existing
+deployments but does not override this fallback order.
 
 ## Database migrations
 
@@ -155,7 +162,7 @@ Use `render.yaml` or manually configure:
 - Root directory: `backend`
 - Build: `pip install -r requirements.txt`
 - Start: `alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-- Set `DATABASE_URL`, `SECRET_KEY`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `LLM_PROVIDER`, `FRONTEND_URL`, `ENVIRONMENT` and `DATA_DIR`
+- Set `DATABASE_URL`, `SECRET_KEY`, `GROQ_API_KEY`, `GROQ_MODEL`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `LLM_PROVIDER`, `FRONTEND_URL`, `ENVIRONMENT` and `DATA_DIR`
 - Python: selected from `backend/.python-version` because the Render service root is `backend`
 
 Uploaded files and FAISS metadata require a persistent disk or external object/vector storage. The included data directory is only durable when backed by a Render persistent disk.
