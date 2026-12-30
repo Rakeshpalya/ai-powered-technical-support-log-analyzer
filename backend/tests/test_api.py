@@ -1,7 +1,10 @@
 import json
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+import jwt
 from fastapi.testclient import TestClient
+from app.core.config import settings
 from app.main import app
 
 
@@ -12,6 +15,16 @@ def test_health_endpoint():
     response = client.get("/api/v1/health")
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
+
+
+def test_cors_preflight_for_configured_frontend_origin():
+    origin = settings.frontend_url.split(",")[0].strip()
+    response = client.options("/api/v1/logs", headers={
+        "Origin": origin,
+        "Access-Control-Request-Method": "GET",
+    })
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == origin
 
 
 def test_authenticated_log_analysis_dashboard_and_reports(monkeypatch, tmp_path):
@@ -132,3 +145,139 @@ def test_authenticated_log_analysis_dashboard_and_reports(monkeypatch, tmp_path)
         "name": "Local host", "url": "http://127.0.0.1:8000/health", "method": "GET",
     })
     assert unsafe_monitor.status_code == 400
+
+
+def test_remaining_authenticated_api_routes(monkeypatch, tmp_path):
+    email = f"routes-{uuid4().hex}@example.com"
+    other_email = f"other-{uuid4().hex}@example.com"
+
+    def authenticated_headers(user_email):
+        registration = client.post("/api/v1/auth/register", json={
+            "name": "Route Test", "email": user_email, "password": "secure-password",
+        })
+        assert registration.status_code == 200
+        login = client.post("/api/v1/auth/login", json={
+            "email": user_email, "password": "secure-password",
+        })
+        assert login.status_code == 200
+        return {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    headers = authenticated_headers(email)
+    other_headers = authenticated_headers(other_email)
+    assert client.get("/api/v1/logs", headers={"Authorization": "Bearer invalid"}).status_code == 401
+    expired_token = jwt.encode({
+        "sub": "1",
+        "exp": datetime.now(timezone.utc) - timedelta(seconds=1),
+    }, settings.secret_key, algorithm="HS256")
+    assert client.get(
+        "/api/v1/logs", headers={"Authorization": f"Bearer {expired_token}"},
+    ).status_code == 401
+    assert client.post("/api/v1/auth/register", json={"email": "missing-password@example.com"}).status_code == 422
+    assert client.post("/api/v1/auth/login", json={
+        "email": email, "password": "incorrect-password",
+    }).status_code == 401
+
+    log_upload = client.post(
+        "/api/v1/logs/upload",
+        headers=headers,
+        files={"file": ("routes.log", b"2026-12-20 ERROR route coverage\n", "text/plain")},
+    )
+    assert log_upload.status_code == 200
+    log_id = log_upload.json()["id"]
+    assert client.get(f"/api/v1/logs/{log_id}", headers=other_headers).status_code == 404
+    assert client.post(
+        "/api/v1/logs/upload", headers=headers,
+        files={"file": ("unsupported.exe", b"not allowed", "application/octet-stream")},
+    ).status_code == 400
+
+    monkeypatch.setattr("app.main.KNOWLEDGE_DIR", tmp_path)
+    monkeypatch.setattr("app.main.add_document", lambda *_args: 1)
+    monkeypatch.setattr("app.main.delete_document", lambda *_args: None)
+    search_result = [{"title": "Route guide", "text": "Useful troubleshooting context", "score": 1.0}]
+    monkeypatch.setattr("app.main.search", lambda *_args, **_kwargs: search_result)
+    knowledge = client.post(
+        "/api/v1/knowledge/upload",
+        headers=headers,
+        data={"title": "Route guide"},
+        files={"file": ("route-guide.md", b"Troubleshooting context", "text/markdown")},
+    )
+    assert knowledge.status_code == 200
+    document_id = knowledge.json()["id"]
+    assert client.post("/api/v1/knowledge/search", headers=headers, json={
+        "query": "route coverage",
+    }).json()["items"] == search_result
+    assert client.post("/api/v1/knowledge/search", headers=headers, json={
+        "query": "",
+    }).status_code == 422
+    assert client.delete(f"/api/v1/knowledge/{document_id}", headers=other_headers).status_code == 404
+    assert client.delete(f"/api/v1/knowledge/{document_id}", headers=headers).json() == {"deleted": True}
+
+    async def fake_analysis(_prompt):
+        return {
+            "problem_summary": "Route investigation",
+            "category": "Application",
+            "observed_evidence": ["ERROR route coverage"],
+            "potential_root_causes": ["Test input"],
+            "confidence": "Low",
+            "recommendations": ["Review test output"],
+            "relevant_log_references": [],
+            "validation_steps": ["Repeat the request"],
+            "further_information_required": [],
+        }
+
+    monkeypatch.setattr("app.main.generate_structured_analysis", fake_analysis)
+    investigation = client.post(
+        "/api/v1/assistant/investigate", headers=headers, json={"log_file_id": log_id},
+    )
+    assert investigation.status_code == 200
+    assert investigation.json()["summary"] == "Route investigation"
+    assert client.delete(f"/api/v1/logs/{log_id}", headers=headers).json() == {"deleted": True}
+    assert client.get(f"/api/v1/logs/{log_id}", headers=headers).status_code == 404
+
+    monkeypatch.setattr("app.main.validate_destination", lambda _url: None)
+    endpoint = client.post("/api/v1/monitor/endpoints", headers=headers, json={
+        "name": "Test endpoint", "url": "https://monitor.example.test/health", "method": "GET",
+    })
+    assert endpoint.status_code == 200
+    endpoint_id = endpoint.json()["id"]
+    assert client.get("/api/v1/monitor/endpoints", headers=headers).json()["items"][0]["id"] == endpoint_id
+
+    class FakeResponse:
+        status_code = 204
+        text = ""
+
+    class FakeAsyncClient:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def get(self, _url):
+            return FakeResponse()
+
+    monkeypatch.setattr("app.main.httpx.AsyncClient", FakeAsyncClient)
+    checked = client.post(f"/api/v1/monitor/check/{endpoint_id}", headers=headers)
+    assert checked.status_code == 200
+    assert checked.json()["success"] is True
+    history = client.get("/api/v1/monitor/history", headers=headers)
+    assert history.status_code == 200
+    assert history.json()["items"][0]["endpoint_id"] == endpoint_id
+
+    incident = client.post("/api/v1/incidents", headers=headers, json={
+        "title": "Route test incident", "description": "Verify incident retrieval",
+    })
+    assert incident.status_code == 200
+    incident_id = incident.json()["id"]
+    assert client.get(f"/api/v1/incidents/{incident_id}", headers=headers).status_code == 200
+    assert client.get(f"/api/v1/incidents/{incident_id}", headers=other_headers).status_code == 404
+    injection_search = client.get(
+        "/api/v1/incidents", headers=headers, params={"search": "' OR 1=1 --"},
+    )
+    assert injection_search.status_code == 200
+    assert injection_search.json()["items"] == []
+    assert client.delete(f"/api/v1/incidents/{incident_id}", headers=headers).json() == {"deleted": True}
+    assert client.get(f"/api/v1/incidents/{incident_id}", headers=headers).status_code == 404
