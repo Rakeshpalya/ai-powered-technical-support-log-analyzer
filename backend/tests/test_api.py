@@ -281,3 +281,73 @@ def test_remaining_authenticated_api_routes(monkeypatch, tmp_path):
     assert injection_search.json()["items"] == []
     assert client.delete(f"/api/v1/incidents/{incident_id}", headers=headers).json() == {"deleted": True}
     assert client.get(f"/api/v1/incidents/{incident_id}", headers=headers).status_code == 404
+
+
+def test_analysis_run_requires_positive_owned_log_id(monkeypatch):
+    def authenticated_headers(email):
+        registration = client.post("/api/v1/auth/register", json={
+            "name": "Analysis Test", "email": email, "password": "secure-password",
+        })
+        assert registration.status_code == 200
+        login = client.post("/api/v1/auth/login", json={
+            "email": email, "password": "secure-password",
+        })
+        assert login.status_code == 200
+        return {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    owner_headers = authenticated_headers(f"analysis-owner-{uuid4().hex}@example.com")
+    other_headers = authenticated_headers(f"analysis-other-{uuid4().hex}@example.com")
+
+    def upload_log(headers, filename):
+        response = client.post(
+            "/api/v1/logs/upload",
+            headers=headers,
+            files={"file": (filename, b"2026-12-30 ERROR analysis request test\n", "text/plain")},
+        )
+        assert response.status_code == 200
+        return response.json()["id"]
+
+    owner_log_id = upload_log(owner_headers, "owner.log")
+    other_log_id = upload_log(other_headers, "other.log")
+
+    async def fake_analysis(_prompt):
+        return {
+            "problem_summary": "Analysis request test",
+            "category": "Application",
+            "observed_evidence": ["ERROR analysis request test"],
+            "potential_root_causes": ["Test input"],
+            "confidence": "Low",
+            "recommendations": ["Review test output"],
+            "relevant_log_references": [],
+            "validation_steps": ["Repeat the request"],
+            "further_information_required": [],
+        }
+
+    monkeypatch.setattr("app.main.generate_structured_analysis", fake_analysis)
+    monkeypatch.setattr("app.main.search", lambda *_args, **_kwargs: [])
+
+    request_schema = app.openapi()["components"]["schemas"]["AnalysisRequest"]
+    assert request_schema["required"] == ["log_file_id"]
+    assert request_schema["properties"]["log_file_id"]["minimum"] == 1
+    assert "default" not in request_schema["properties"]["log_file_id"]
+
+    assert client.post("/api/v1/analysis/run", json={
+        "log_file_id": owner_log_id,
+    }).status_code == 401
+    assert client.post("/api/v1/analysis/run", headers=owner_headers, json={}).status_code == 422
+    for invalid_id in (0, -1):
+        assert client.post("/api/v1/analysis/run", headers=owner_headers, json={
+            "log_file_id": invalid_id,
+        }).status_code == 422
+    assert client.post("/api/v1/analysis/run", headers=owner_headers, json={
+        "log_file_id": 2_147_483_647,
+    }).status_code == 404
+    assert client.post("/api/v1/analysis/run", headers=owner_headers, json={
+        "log_file_id": other_log_id,
+    }).status_code == 404
+
+    result = client.post("/api/v1/analysis/run", headers=owner_headers, json={
+        "log_file_id": owner_log_id,
+    })
+    assert result.status_code == 200
+    assert result.json()["log_file_id"] == owner_log_id

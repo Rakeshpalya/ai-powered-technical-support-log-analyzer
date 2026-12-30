@@ -207,7 +207,7 @@ def delete_log(log_id: int, db: Session = Depends(get_db), user: User = Depends(
 
 
 class AnalysisRequest(BaseModel):
-    log_file_id: int
+    log_file_id: int = Field(ge=1)
 
 
 @app.post("/api/v1/analysis/run")
