@@ -1,8 +1,9 @@
+import heapq
 import json
+import math
+import re
+from collections import Counter
 from pathlib import Path
-
-import numpy as np
-from pypdf import PdfReader
 
 from app.core.config import settings
 
@@ -10,19 +11,23 @@ from app.core.config import settings
 KNOWLEDGE_DIR = Path(settings.data_dir) / "knowledge"
 KNOWLEDGE_DIR.mkdir(parents=True, exist_ok=True)
 INDEX_FILE = KNOWLEDGE_DIR / "documents.json"
-FAISS_FILE = KNOWLEDGE_DIR / "vectors.faiss"
-_model = None
-_index = None
+TOKEN_PATTERN = re.compile(r"[^\W_]+(?:[_'-][^\W_]+)*", re.UNICODE)
+BM25_K1 = 1.5
+BM25_B = 0.75
 
 
 def extract_text(path: Path) -> str:
     if path.suffix.lower() == ".pdf":
+        from pypdf import PdfReader
+
         reader = PdfReader(str(path))
         return "\n".join((page.extract_text() or "") for page in reader.pages)
     return path.read_text(encoding="utf-8", errors="replace")
 
 
 def chunk_text(text: str, chunk_size: int = 1000, overlap: int = 100) -> list[str]:
+    if not text or chunk_size <= 0:
+        return []
     text = " ".join(text.split())
     chunks = []
     start = 0
@@ -32,49 +37,21 @@ def chunk_text(text: str, chunk_size: int = 1000, overlap: int = 100) -> list[st
     return chunks
 
 
-def _embedding_model():
-    global _model
-    if _model is None:
-        try:
-            from sentence_transformers import SentenceTransformer
-            _model = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
-        except Exception:
-            _model = False
-    return _model
+def _tokenize(text: str) -> list[str]:
+    return TOKEN_PATTERN.findall(text.casefold())
 
 
 def _load_records() -> list[dict]:
     if not INDEX_FILE.exists():
         return []
-    return json.loads(INDEX_FILE.read_text(encoding="utf-8"))
+    with INDEX_FILE.open(encoding="utf-8") as file:
+        records = json.load(file)
+    return records if isinstance(records, list) else []
 
 
 def _save_records(records: list[dict]) -> None:
-    INDEX_FILE.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
-
-
-def _rebuild_index(records: list[dict]) -> None:
-    global _index
-    model = _embedding_model()
-    if not model:
-        _index = None
-        return
-    try:
-        import faiss
-        chunks = [chunk for record in records for chunk in record["chunks"]]
-        if not chunks:
-            if FAISS_FILE.exists():
-                FAISS_FILE.unlink()
-            _index = None
-            return
-        vectors = model.encode(chunks, normalize_embeddings=True)
-        dimension = int(vectors.shape[1])
-        index = faiss.IndexFlatIP(dimension)
-        index.add(np.asarray(vectors, dtype="float32"))
-        faiss.write_index(index, str(FAISS_FILE))
-        _index = index
-    except Exception:
-        _index = None
+    with INDEX_FILE.open("w", encoding="utf-8") as file:
+        json.dump(records, file, ensure_ascii=False)
 
 
 def add_document(document_id: int, title: str, text: str, user_id: int) -> int:
@@ -82,52 +59,90 @@ def add_document(document_id: int, title: str, text: str, user_id: int) -> int:
     records = _load_records()
     records.append({"id": document_id, "user_id": user_id, "title": title, "chunks": chunks})
     _save_records(records)
-    _rebuild_index(records)
     return len(chunks)
 
 
 def search(query: str, limit: int = 5, user_id: int | None = None) -> list[dict]:
-    records = _load_records()
-    if user_id is not None:
-        records = [record for record in records if record.get("user_id") == user_id]
-    if not records:
+    query_terms = sorted(set(_tokenize(query)))
+    if not query_terms or limit <= 0:
         return []
 
-    matches = []
-    model = _embedding_model()
-    if model:
-        try:
-            import faiss
-            owner_chunks = []
-            for record in records:
-                owner_chunks.extend([(record, index, chunk) for index, chunk in enumerate(record["chunks"])])
-            chunks = [chunk for _, _, chunk in owner_chunks]
-            vectors = model.encode(chunks, normalize_embeddings=True)
-            index = faiss.IndexFlatIP(int(vectors.shape[1]))
-            index.add(np.asarray(vectors, dtype="float32"))
-            query_vector = model.encode([query], normalize_embeddings=True)
-            scores, positions = index.search(np.asarray(query_vector, dtype="float32"), min(limit, len(owner_chunks)))
-            for position, score in zip(positions[0], scores[0]):
-                if position < 0 or position >= len(owner_chunks):
-                    continue
-                record, chunk_index, chunk = owner_chunks[position]
-                matches.append({"document_id": record["id"], "title": record["title"],
-                                "chunk": chunk_index, "score": round(float(score), 4),
-                                "text": chunk[:1000]})
-            return matches[:limit]
-        except Exception:
-            pass
+    records = _load_records()
+    document_frequency: Counter[str] = Counter()
+    document_count = 0
+    total_length = 0
 
-    words = set(query.lower().split())
-    for document in records:
-        for index, chunk in enumerate(document["chunks"]):
-            chunk_words = set(chunk.lower().split())
-            score = len(words & chunk_words) / max(1, len(words))
+    for record in records:
+        if user_id is not None and record.get("user_id") != user_id:
+            continue
+        chunks = record.get("chunks", [])
+        if not isinstance(chunks, list):
+            continue
+        for chunk in chunks:
+            if not isinstance(chunk, str):
+                continue
+            terms = _tokenize(chunk)
+            if not terms:
+                continue
+            document_count += 1
+            total_length += len(terms)
+            document_frequency.update(set(terms))
+
+    if document_count == 0:
+        return []
+
+    average_length = total_length / document_count
+    ranked: list[tuple[float, int, dict]] = []
+    sequence = 0
+
+    for record in records:
+        if user_id is not None and record.get("user_id") != user_id:
+            continue
+        chunks = record.get("chunks", [])
+        if not isinstance(chunks, list):
+            continue
+        for chunk_index, chunk in enumerate(chunks):
+            if not isinstance(chunk, str):
+                continue
+            terms = _tokenize(chunk)
+            if not terms:
+                continue
+
+            term_counts = Counter(terms)
+            score = 0.0
+            for term in query_terms:
+                frequency = term_counts.get(term, 0)
+                if not frequency:
+                    continue
+                frequency_in_corpus = document_frequency[term]
+                inverse_frequency = math.log(
+                    1 + (document_count - frequency_in_corpus + 0.5)
+                    / (frequency_in_corpus + 0.5)
+                )
+                length_normalization = BM25_K1 * (
+                    1 - BM25_B + BM25_B * len(terms) / average_length
+                )
+                score += inverse_frequency * (
+                    frequency * (BM25_K1 + 1) / (frequency + length_normalization)
+                )
+
             if score > 0:
-                matches.append({"document_id": document["id"], "title": document["title"],
-                                "chunk": index, "score": round(score, 4), "text": chunk[:1000]})
-    matches.sort(key=lambda item: item["score"], reverse=True)
-    return matches[:limit]
+                result = {
+                    "document_id": record["id"],
+                    "title": record["title"],
+                    "chunk": chunk_index,
+                    "score": round(score, 4),
+                    "text": chunk[:1000],
+                }
+                heapq_item = (score, -sequence, result)
+                if len(ranked) < limit:
+                    heapq.heappush(ranked, heapq_item)
+                elif heapq_item[:2] > ranked[0][:2]:
+                    heapq.heapreplace(ranked, heapq_item)
+            sequence += 1
+
+    ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [result for _, _, result in ranked]
 
 
 def delete_document(document_id: int, user_id: int | None = None) -> None:
@@ -135,4 +150,3 @@ def delete_document(document_id: int, user_id: int | None = None) -> None:
     records = [record for record in records
                if not (record["id"] == document_id and (user_id is None or record.get("user_id") == user_id))]
     _save_records(records)
-    _rebuild_index(records)

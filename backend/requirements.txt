@@ -10,7 +10,4 @@ alembic==1.16.1
 psycopg[binary]==3.2.9
 reportlab==4.4.1
 pypdf==5.5.0
-# Keep backend/.python-version at 3.11: this pin has a CPython 3.11 manylinux wheel.
-faiss-cpu==1.11.0
-sentence-transformers==4.1.0
 pytest==8.4.2
